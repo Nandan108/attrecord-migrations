@@ -22,7 +22,9 @@ use Nandan108\AttrecordMigrations\Tests\Fixtures\MarkerUnmanagedRecord;
  * Each case converges one Record, then plans a later one against the database the first left
  * behind — the real shape of an upgrade, and the only way the interesting cases arise at all.
  *
- * @phpstan-require-extends \Nandan108\AttrecordMigrations\Tests\Support\MysqlIntegrationTestCase|\Nandan108\AttrecordMigrations\Tests\Support\PgsqlIntegrationTestCase|\Nandan108\AttrecordMigrations\Tests\Support\SqliteIntegrationTestCase
+ * @phpstan-require-extends \PHPUnit\Framework\TestCase
+ *
+ * @phpstan-require-implements \Nandan108\AttrecordMigrations\Tests\Support\BackendIntegrationTest
  */
 trait SchemaMarkerCases
 {

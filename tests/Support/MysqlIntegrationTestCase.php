@@ -16,7 +16,7 @@ use PHPUnit\Framework\TestCase;
  * uses this package's own database (`attrecord_migrations_test`, auto-created) — never attrecord's
  * `attrecord_test`.
  */
-abstract class MysqlIntegrationTestCase extends TestCase
+abstract class MysqlIntegrationTestCase extends TestCase implements BackendIntegrationTest
 {
     protected static \PDO $pdo;
     protected static PdoDbSession $session;

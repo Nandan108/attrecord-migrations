@@ -21,7 +21,9 @@ use Nandan108\AttrecordMigrations\Tests\Fixtures\RefTargetRecord;
  * whether it exists yet (it must not). Position is therefore proven by the database's own state
  * rather than by a flag the test itself set.
  *
- * @phpstan-require-extends \Nandan108\AttrecordMigrations\Tests\Support\MysqlIntegrationTestCase|\Nandan108\AttrecordMigrations\Tests\Support\PgsqlIntegrationTestCase|\Nandan108\AttrecordMigrations\Tests\Support\SqliteIntegrationTestCase
+ * @phpstan-require-extends \PHPUnit\Framework\TestCase
+ *
+ * @phpstan-require-implements \Nandan108\AttrecordMigrations\Tests\Support\BackendIntegrationTest
  */
 trait PlanStepCases
 {

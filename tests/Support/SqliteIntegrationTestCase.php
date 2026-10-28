@@ -12,7 +12,7 @@ use Nandan108\Attrecord\Session\PdoDbSession;
 use PHPUnit\Framework\TestCase;
 
 /** SQLite base: fresh in-memory database per test (foreign keys ON, matching production advice). */
-abstract class SqliteIntegrationTestCase extends TestCase
+abstract class SqliteIntegrationTestCase extends TestCase implements BackendIntegrationTest
 {
     protected static \PDO $pdo;
     protected static PdoDbSession $session;

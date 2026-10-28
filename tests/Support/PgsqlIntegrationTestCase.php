@@ -12,7 +12,7 @@ use Nandan108\Attrecord\Session\PdoDbSession;
 use PHPUnit\Framework\TestCase;
 
 /** PostgreSQL base: own database `attrecord_migrations_test`, created via the `postgres` maintenance DB. */
-abstract class PgsqlIntegrationTestCase extends TestCase
+abstract class PgsqlIntegrationTestCase extends TestCase implements BackendIntegrationTest
 {
     protected static \PDO $pdo;
     protected static PdoDbSession $session;

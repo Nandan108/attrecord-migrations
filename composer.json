@@ -32,9 +32,9 @@
         "nandan108/attrecord": "^0.24"
     },
     "require-dev": {
-        "friendsofphp/php-cs-fixer": "^3.0",
+        "friendsofphp/php-cs-fixer": "^3.95.27",
         "phpunit/phpunit": "^10.0",
-        "vimeo/psalm": "^6.0",
+        "vimeo/psalm": "^6.20.3",
         "wikimedia/composer-merge-plugin": "^2.0"
     },
     "extra": {
