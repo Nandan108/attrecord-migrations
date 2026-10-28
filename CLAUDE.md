@@ -13,7 +13,10 @@ Done, same cross-dialect gotcha discipline, same release rules.
    (`docker compose up -d` in `../attrecord`; MySQL :3306 root/root, PG :5432 postgres/postgres);
    this package's integration tests use their own database (`attrecord_migrations_test`),
    auto-created by the test support layer — never attrecord's `attrecord_test`.
-2. `composer psalm` zero errors (level 1). `composer cs-fix` before commit.
+2. `composer psalm` zero errors (level 1). `composer cs-fix` before commit. **Before a release,
+   `composer update` first**: `composer.lock` is gitignored, so CI installs the newest psalm and
+   php-cs-fixer the constraints allow, while a local `vendor/` lags — psalm 6.20.3 found 6 errors
+   here that 6.18.0 never reported (2026-10-28; see attrecord's CLAUDE.md, DoD item 2).
 3. Docs move with code: README.md + CHANGELOG.md here; behavioral design changes go to the
    **design contract in attrecord's repo** (arch-migrations.md), not here.
 4. This package **never writes through core seams that don't exist** — if a need surfaces, the

@@ -85,7 +85,11 @@ in a package that writes DDL.
   `@psalm-suppress`; reserve suppressions for what the type system genuinely can't express.
 - **Tests:** new behaviour needs coverage, and where it goes matters:
   - Behaviour that must hold on every engine belongs in a shared `…Cases` trait under
-    `tests/Integration/Cases/`, so it runs on MySQL, PostgreSQL **and** SQLite.
+    `tests/Integration/Cases/`, so it runs on MySQL, PostgreSQL **and** SQLite. Give it both
+    `@phpstan-require-extends \PHPUnit\Framework\TestCase` and
+    `@phpstan-require-implements \Nandan108\AttrecordMigrations\Tests\Support\BackendIntegrationTest`:
+    the backend bases share no parent below `TestCase`, and `require-extends` names one class, so a
+    union of the three is not checked — the marker interface is.
   - A **new column type** goes into `tests/Fixtures/TypeMatrixRecord.php` (or the MySQL-only
     fixture if it exists on only one engine). The golden round-trip then proves both sides
     normalize identically, on every backend, with no extra test code.
