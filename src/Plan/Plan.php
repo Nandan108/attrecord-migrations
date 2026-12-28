@@ -155,6 +155,70 @@ final class Plan
     }
 
     /**
+     * The changes `$allow` admits that would still not run under it, each with the change it waits
+     * for.
+     *
+     * A ceiling withholds changes one at a time, but changes are not independent: adding a foreign
+     * key relies on the column's type matching its target, and the conversion that makes it match
+     * may be `Destructive`. Running the addition without the conversion fails, and fails again on
+     * every later run, taking every change queued behind it along. So a change whose footing was
+     * withheld is withheld with it, and so is anything relying on *that* one.
+     *
+     * Both stay in the next plan. Once the change they wait for is applied, they run.
+     *
+     * @return list<HeldChange> in plan order
+     */
+    public function heldBack(ChangeClass $allow = ChangeClass::Safe): array
+    {
+        return $this->resolveHeld($allow)[0];
+    }
+
+    /**
+     * Schema state that will not be in place after a run at `$allow`, with the change responsible.
+     *
+     * @internal
+     *
+     * @return array<string, PlannedChange>
+     */
+    public function unsettledUnder(ChangeClass $allow): array
+    {
+        return $this->resolveHeld($allow)[1];
+    }
+
+    /** @return array{list<HeldChange>, array<string, PlannedChange>} */
+    private function resolveHeld(ChangeClass $allow): array
+    {
+        $unsettled = [];
+        foreach ($this->changes as $change) {
+            if (!$change->class->withinCeiling($allow)) {
+                $unsettled += array_fill_keys($change->unsettled, $change);
+            }
+        }
+
+        // To a fixed point: holding a change back can leave another without its footing, and the
+        // two may sit in either order in the plan.
+        $held = [];
+        do {
+            $before = \count($held);
+            foreach ($this->changes as $i => $change) {
+                if (isset($held[$i]) || !$change->class->withinCeiling($allow)) {
+                    continue;
+                }
+                foreach ($change->needs as $need) {
+                    if (isset($unsettled[$need])) {
+                        $held[$i] = new HeldChange($change, $unsettled[$need]);
+                        $unsettled += array_fill_keys($change->unsettled, $change);
+                        break;
+                    }
+                }
+            }
+        } while (\count($held) > $before);
+        ksort($held);
+
+        return [array_values($held), $unsettled];
+    }
+
+    /**
      * All executable SQL in plan order (Manual changes contribute nothing).
      *
      * @return list<string>

@@ -40,7 +40,11 @@ final class PlannedChange
         'manual',
     ];
 
-    /** @param list<string> $statements executable SQL, in order; [] for Manual changes */
+    /**
+     * @param list<string> $statements executable SQL, in order; [] for Manual changes
+     * @param list<string> $needs
+     * @param list<string> $unsettled
+     */
     public function __construct(
         public readonly string $table,
         /** Machine-readable kind — one of {@see PlannedChange::KINDS}. */
@@ -57,6 +61,19 @@ final class PlannedChange
          * silent loss — see the design contract §3.1.
          */
         public readonly bool $mayRejectExistingRows = false,
+        /**
+         * Schema state this change relies on. If another change in the plan leaves any of it
+         * unsettled and does not run, neither does this one — see {@see Plan::heldBack()}.
+         *
+         * @var list<string>
+         */
+        public readonly array $needs = [],
+        /**
+         * Schema state that is not in place until this change has run.
+         *
+         * @var list<string>
+         */
+        public readonly array $unsettled = [],
     ) {
     }
 }

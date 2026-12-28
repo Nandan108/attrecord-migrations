@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-28
+
+**A withheld change now withholds what relies on it**, so an unattended run at the `Safe` ceiling
+completes instead of failing on every attempt.
+
+### Fixed
+
+- **A change the ceiling withheld did not withhold the changes relying on it.** With a column's type
+  conversion pending as `Destructive`, a run at the default `Safe` ceiling skipped the conversion and
+  still issued the `ADD FOREIGN KEY` that needed it. The engine refused it (MySQL/MariaDB errno 150),
+  `apply()` threw, and every change later in the plan was never reached, on that run and on each one
+  after it, since the next plan was the same. An index, CHECK or generated column over a column that
+  could not be added automatically failed the same way. Such a change is now held back with the one it
+  waits for, and the rest of the plan runs.
+- **A new table is no longer blocked by a foreign key that has to wait.** The key is planned as a
+  separate `add_foreign_key` instead of being part of the `CREATE TABLE`.
+
+### Added
+
+- **`Plan::heldBack(ChangeClass $allow)`** lists the changes a ceiling admits that would still not run
+  under it, each as a `HeldChange` with the change it `waitsFor`. Code that predicts what a run will
+  apply by filtering on `$change->class` should exclude these.
+- The run ledger records each held change, with a `waits_for` entry.
+- `PlannedChange` has two optional constructor parameters, `needs` and `unsettled`. A plan built by hand
+  without them behaves as before.
+
 ## [0.11.1] - 2026-09-25
 
 **A dependency floor raise, and this one is a patch.**
@@ -798,7 +824,8 @@ expectations so undetectable drift is pinned as explicitly empty.
 Requires attrecord with the schema-evolution seams (`buildColumnLine` / `buildForeignKeyLine` /
 `renderColumnType` on `SqlDialect`, `#[Column(renamedFrom:)]`).
 
-[Unreleased]: https://github.com/Nandan108/attrecord-migrations/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/Nandan108/attrecord-migrations/compare/v0.11.2...HEAD
+[0.11.2]: https://github.com/Nandan108/attrecord-migrations/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/Nandan108/attrecord-migrations/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/Nandan108/attrecord-migrations/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Nandan108/attrecord-migrations/compare/v0.9.0...v0.10.0

@@ -79,6 +79,29 @@ The pipeline's bias is **fail-safe**: an unparseable live type or ambiguous face
 Manual with a reason. It never guesses an ALTER (the Doctrine `schema-tool:update` lesson —
 normalization + classification are the load-bearing parts, not the diff).
 
+### A withheld change holds back what relies on it
+
+Changes are not independent. Adding a foreign key relies on its column having a type that matches the
+target; if converting that column is `Destructive`, a run at the default ceiling skips the conversion,
+and the engine would refuse the constraint. So the constraint is **held back** too, along with
+anything relying on *it*, and every other change still runs. Held changes stay in the next plan and run
+once the change they wait for has been applied.
+
+```php
+foreach ($plan->heldBack(ChangeClass::Safe) as $held) {
+    // $held->change is admitted by the ceiling but would not run; $held->waitsFor is the reason
+}
+```
+
+Pass `heldBack()` the ceiling you will pass `apply()`. A run records each held change in its ledger
+entry with a `waits_for` naming the other change. Counting what a run will do from `$change->class`
+alone counts held changes as applied, so subtract these.
+
+Only a pending change that would make the engine refuse the dependent statement holds it back: a
+column waiting for a `NOT NULL` tightening still gets its index. A **new table** is always created: if one
+of its foreign keys has to wait, the key is planned as its own `add_foreign_key`. (Except on SQLite,
+which cannot add one later and accepts it in the `CREATE`.)
+
 ### Why a constraint drop is Safe
 
 Dropping a constraint removes no row and no column value, and re-adding it a moment later always

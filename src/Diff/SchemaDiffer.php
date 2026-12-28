@@ -18,6 +18,7 @@ use Nandan108\AttrecordMigrations\Normalize\ColumnNormalizer;
 use Nandan108\AttrecordMigrations\Normalize\ColumnTuple;
 use Nandan108\AttrecordMigrations\Plan\ChangeClass;
 use Nandan108\AttrecordMigrations\Plan\PlannedChange;
+use Nandan108\AttrecordMigrations\Plan\SchemaState;
 
 /**
  * The diff + classifier (the design contract §4.3): compares one Record's desired `TableSchema`
@@ -39,6 +40,8 @@ use Nandan108\AttrecordMigrations\Plan\PlannedChange;
  */
 final class SchemaDiffer
 {
+    private const INTEGER_RANK = ['tinyint' => 1, 'smallint' => 2, 'mediumint' => 3, 'int' => 4, 'integer' => 4, 'bigint' => 5];
+
     public function __construct(
         private readonly ColumnNormalizer $normalizer,
         private readonly AlterEmitter $emitter,
@@ -92,7 +95,7 @@ final class SchemaDiffer
                 'primary key differs (live: [%s], desired: [%s]) — PK changes are never auto-applied',
                 implode(', ', $live->primaryKey),
                 implode(', ', $desiredPk),
-            ));
+            ), \array_slice($live->primaryKey, 0, \count($desiredPk)) === $desiredPk ? [] : [SchemaState::key($table, $desiredPk)]);
         }
 
         // --- Columns. ---
@@ -161,6 +164,14 @@ final class SchemaDiffer
                                 )
                                 : '',
                         ),
+                    needs: array_merge([], ...array_map(
+                        static fn (ColumnDefinition $d): array => self::expressionNeeds($desired, $d->generatedAs ?? '', [$d->name, $colName]),
+                        $dependents,
+                    )),
+                    unsettled: [
+                        ...SchemaState::wholeColumn($table, $colName),
+                        ...array_map(static fn (ColumnDefinition $d): string => SchemaState::expression($table, $d->name), $dependents),
+                    ],
                 );
                 // MySQL's CHANGE COLUMN re-specifies the whole column in the same statement; on
                 // engines where rename is rename-only (PG/SQLite) any remaining drift surfaces on
@@ -170,13 +181,13 @@ final class SchemaDiffer
 
             $restriction = $this->emitter->addColumnRestriction($col);
             if (null !== $restriction) {
-                $changes[] = $this->manual($table, $colName, $restriction);
+                $changes[] = $this->manual($table, $colName, $restriction, SchemaState::wholeColumn($table, $colName));
                 continue;
             }
             if (!$col->nullable && null === $col->default && null === $col->defaultExpr && !$col->isGenerated) {
                 $changes[] = $this->manual($table, $colName, 'adding a NOT NULL column without a default: existing rows would have no value — give it a '
                         .'default, make it nullable, or add it nullable now and tighten it in a later release once '
-                        .'a step (Plan::withStep) has backfilled it');
+                        .'a step (Plan::withStep) has backfilled it', SchemaState::wholeColumn($table, $colName));
                 continue;
             }
             $changes[] = new PlannedChange(
@@ -186,6 +197,8 @@ final class SchemaDiffer
                 ChangeClass::Safe,
                 $this->emitter->addColumn($table, $col),
                 'column missing',
+                needs: $col->isGenerated ? self::expressionNeeds($desired, $col->generatedAs ?? '', [$colName]) : [],
+                unsettled: SchemaState::wholeColumn($table, $colName),
             );
         }
 
@@ -213,6 +226,11 @@ final class SchemaDiffer
                     null === $absent
                         ? 'column exists live but is not declared — dropping destroys its data'
                         : 'column '.$absent->describe().' — dropping destroys its data',
+                    // A column cannot go while a generated column still computes from it.
+                    needs: array_map(
+                        static fn (ColumnDefinition $d): string => SchemaState::expression($table, $d->name),
+                        self::generatedDependents($desired, $live, $colName),
+                    ),
                 );
             }
         }
@@ -269,6 +287,8 @@ final class SchemaDiffer
                         $spec['unique'] ? ' unique' : '',
                     ),
                     mayRejectExistingRows: $spec['unique'],
+                    needs: self::indexNeeds($table, $spec['columns']),
+                    unsettled: self::indexUnsettled($table, $live, $spec),
                 );
             }
         }
@@ -304,13 +324,15 @@ final class SchemaDiffer
                     $this->emitter->createIndex($table, $newName, $spec['columns'], $spec['unique']),
                     ($spec['unique'] ? 'unique key' : 'index').' missing',
                     mayRejectExistingRows: $spec['unique'],
+                    needs: self::indexNeeds($table, $spec['columns']),
+                    unsettled: self::indexUnsettled($table, $live, $spec),
                 );
                 continue;
             }
             $wasDeclared = isset($desired->indexRenames[$newName]);
             $fromLive = $pendingIndexDrops[$oldName];
             unset($pendingIndexDrops[$oldName]);
-            $changes[] = $this->indexRename($table, $fromLive, $newName, $spec, $wasDeclared);
+            $changes[] = $this->indexRename($table, $live, $fromLive, $newName, $spec, $wasDeclared);
         }
 
         foreach ($pendingIndexDrops as $name => $liveIx) {
@@ -385,6 +407,7 @@ final class SchemaDiffer
                     [...$drop, ...$add],
                     'foreign key shape differs — dropped and re-added',
                     mayRejectExistingRows: true,
+                    needs: self::foreignKeyNeeds($table, $fk),
                 );
             }
         }
@@ -486,6 +509,7 @@ final class SchemaDiffer
                 $add,
                 'CHECK constraint declared but not present live: '.$check->expression,
                 mayRejectExistingRows: true,
+                needs: self::expressionNeeds($desired, $check->expression),
             );
         }
 
@@ -570,7 +594,10 @@ final class SchemaDiffer
         $liveNorm = $this->normalizer->normalizeLive($live->columns[$col->name]);
 
         if ($desiredNorm->isUnsure() || $liveNorm->isUnsure()) {
-            return [$this->manual($table, $col->name, (string) ($desiredNorm->unsureReason ?? $liveNorm->unsureReason))];
+            return [$this->manual($table, $col->name, (string) ($desiredNorm->unsureReason ?? $liveNorm->unsureReason), [
+                SchemaState::keyType($table, $col->name),
+                SchemaState::expression($table, $col->name),
+            ])];
         }
         \assert(null !== $desiredNorm->tuple && null !== $liveNorm->tuple);
         $desired = $desiredNorm->tuple;
@@ -581,6 +608,8 @@ final class SchemaDiffer
             return [];
         }
 
+        $unsettled = self::modificationUnsettles($table, $col->name, $facets, $desired, $liveTuple);
+
         // A changed generation expression is Assisted, not Manual: the statement is a plain MODIFY
         // and the emitter has everything it needs, but rebuilding a generated column across a
         // populated table is a decision, not a policy. Both spellings go in the reason so an
@@ -589,7 +618,7 @@ final class SchemaDiffer
         if (\in_array('generated', $facets, true)) {
             $statements = $this->emitter->modifyColumn($table, $col, $desired, $facets);
             if (null === $statements) {
-                return [$this->manual($table, $col->name, 'generation expression differs, and this engine has no in-place column modification (rebuild — Manual)')];
+                return [$this->manual($table, $col->name, 'generation expression differs, and this engine has no in-place column modification (rebuild — Manual)', [SchemaState::expression($table, $col->name)])];
             }
 
             return [new PlannedChange(
@@ -603,23 +632,26 @@ final class SchemaDiffer
                     $desired->generated ?? '',
                     $liveTuple->generated ?? '',
                 ),
+                unsettled: $unsettled,
             )];
         }
         // Auto-increment stays Manual: unlike the expression above there is no single statement
         // that adopts it safely — the right move depends on the sequence's current value.
         if (\in_array('autoIncrement', $facets, true)) {
-            return [$this->manual($table, $col->name, 'auto-increment drift — never auto-applied (facets: '.implode(', ', $facets).')')];
+            return [$this->manual($table, $col->name, 'auto-increment drift — never auto-applied (facets: '.implode(', ', $facets).')', $unsettled)];
         }
 
         $statements = $this->emitter->modifyColumn($table, $col, $desired, $facets);
         if (null === $statements) {
+            // Leaves nothing unsettled: an engine that cannot modify a column in place (SQLite) is
+            // also one that does not check column types when an index or constraint is built.
             return [$this->manual($table, $col->name, 'column differs ('.implode(', ', $facets).') but this engine has no in-place column modification (rebuild — Manual in v0.1)')];
         }
 
         [$class, $mayReject] = $this->classifyModification($facets, $desired, $liveTuple);
         $reason = 'column drifted: '.implode(', ', $facets);
 
-        return [new PlannedChange($table, 'modify_column', $col->name, $class, $statements, $reason, $mayReject)];
+        return [new PlannedChange($table, 'modify_column', $col->name, $class, $statements, $reason, $mayReject, unsettled: $unsettled)];
     }
 
     /**
@@ -742,7 +774,7 @@ final class SchemaDiffer
 
     private static function intWidens(string $from, string $to): bool
     {
-        $order = ['tinyint' => 1, 'smallint' => 2, 'mediumint' => 3, 'int' => 4, 'integer' => 4, 'bigint' => 5];
+        $order = self::INTEGER_RANK;
 
         return isset($order[$from], $order[$to]) && $order[$to] >= $order[$from];
     }
@@ -769,6 +801,7 @@ final class SchemaDiffer
             $statements,
             'foreign key missing',
             mayRejectExistingRows: true,
+            needs: self::foreignKeyNeeds($table, $fk),
         );
     }
 
@@ -850,7 +883,7 @@ final class SchemaDiffer
      *
      * @param array{columns: list<string>, unique: bool} $spec
      */
-    private function indexRename(string $table, LiveIndex $from, string $to, array $spec, bool $declared): PlannedChange
+    private function indexRename(string $table, LiveTable $live, LiveIndex $from, string $to, array $spec, bool $declared): PlannedChange
     {
         $why = $declared ? 'declared rename' : 'same shape, so read as a rename';
         // Renaming in the catalogue keeps the *live* columns, so it is only the right statement
@@ -887,6 +920,8 @@ final class SchemaDiffer
                 $sameShape ? 'this engine cannot rename' : 'its shape changed too',
             ),
             mayRejectExistingRows: $spec['unique'],
+            needs: self::indexNeeds($table, $spec['columns']),
+            unsettled: self::indexUnsettled($table, $live, $spec),
         );
     }
 
@@ -1033,11 +1068,149 @@ final class SchemaDiffer
             [...$add, ...$drop],
             sprintf('foreign key renamed from "%s" (same shape); no RENAME CONSTRAINT on this engine, so it is added then dropped', $from),
             mayRejectExistingRows: true,
+            needs: self::foreignKeyNeeds($table, $fk),
         );
     }
 
-    private function manual(string $table, string $subject, string $reason): PlannedChange
+    /**
+     * The constraints of a not-yet-created table that rely on something in `$unsettled`, and that
+     * this engine can add after the fact.
+     *
+     * @param array<string, PlannedChange> $unsettled see {@see \Nandan108\AttrecordMigrations\Plan\Plan::unsettledUnder()}
+     *
+     * @return list<string> constraint names
+     */
+    public function foreignKeysWaitingOn(TableSchema $desired, array $unsettled): array
     {
-        return new PlannedChange($table, 'manual', $subject, ChangeClass::Manual, [], $reason);
+        $names = [];
+        foreach ($desired->foreignKeys as $fk) {
+            foreach (self::foreignKeyNeeds($desired->tableName, $fk) as $need) {
+                if (isset($unsettled[$need]) && [] !== $this->emitter->addForeignKey($desired->tableName, $fk)) {
+                    $names[] = $fk->constraintName;
+                    break;
+                }
+            }
+        }
+
+        return $names;
+    }
+
+    /**
+     * Both ends' columns, in types that pair up, and a key on the target to reference.
+     *
+     * @return list<string>
+     */
+    private static function foreignKeyNeeds(string $table, ForeignKeyDefinition $fk): array
+    {
+        $needs = [SchemaState::key($fk->targetTableName(), $fk->targetColumnNames())];
+        foreach ([[$table, $fk->localColumns], [$fk->targetTableName(), $fk->targetColumnNames()]] as [$owner, $columns]) {
+            foreach ($columns as $column) {
+                $needs[] = SchemaState::column($owner, $column);
+                $needs[] = SchemaState::keyType($owner, $column);
+            }
+        }
+
+        return $needs;
+    }
+
+    /**
+     * @param list<string> $columns
+     *
+     * @return list<string>
+     */
+    private static function indexNeeds(string $table, array $columns): array
+    {
+        $needs = [];
+        foreach ($columns as $column) {
+            $needs[] = SchemaState::column($table, $column);
+            $needs[] = SchemaState::usableType($table, $column);
+        }
+
+        return $needs;
+    }
+
+    /**
+     * A unique key is what a foreign key elsewhere may reference — unless the live table already
+     * has one over the same columns, in which case nothing is missing meanwhile.
+     *
+     * @param array{columns: list<string>, unique: bool} $spec
+     *
+     * @return list<string>
+     */
+    private static function indexUnsettled(string $table, LiveTable $live, array $spec): array
+    {
+        if (!$spec['unique'] || $live->primaryKey === $spec['columns']) {
+            return [];
+        }
+        foreach ($live->indexes as $index) {
+            if ($index->unique && $index->columns === $spec['columns']) {
+                return [];
+            }
+        }
+
+        return [SchemaState::key($table, $spec['columns'])];
+    }
+
+    /**
+     * What a CHECK or generation expression relies on: every declared column it names.
+     *
+     * @param list<string> $except columns the same statement takes care of
+     *
+     * @return list<string>
+     */
+    private static function expressionNeeds(TableSchema $desired, string $expression, array $except = []): array
+    {
+        $named = [];
+        foreach ($desired->columns as $column) {
+            if (!\in_array($column->name, $except, true) && self::expressionReferences($expression, $column->name)) {
+                $named[] = $column->name;
+            }
+        }
+
+        return self::indexNeeds($desired->tableName, $named);
+    }
+
+    /**
+     * What a column modification leaves in the way of others while it waits.
+     *
+     * Only the facets that make an engine refuse the dependent statement count, so that a pending
+     * tightening does not withhold an index or constraint that would build perfectly well.
+     *
+     * @param list<string> $facets
+     *
+     * @return list<string>
+     */
+    private static function modificationUnsettles(string $table, string $column, array $facets, ColumnTuple $desired, ColumnTuple $live): array
+    {
+        $unsettled = [];
+
+        // String lengths may differ across a foreign key. Nullability matters one way only: a live
+        // NOT NULL column cannot carry the ON DELETE SET NULL its nullable declaration allows.
+        $irrelevantToKeys = ['default', 'length', 'generated', 'autoIncrement'];
+        if (!$desired->nullable) {
+            $irrelevantToKeys[] = 'nullable';
+        }
+        if ([] !== array_diff($facets, $irrelevantToKeys)) {
+            $unsettled[] = SchemaState::keyType($table, $column);
+        }
+
+        // An index can refuse a type outright (TEXT without a prefix) or a length (the key-size
+        // limit); it takes every integer width alike.
+        $bothIntegers = isset(self::INTEGER_RANK[$live->type], self::INTEGER_RANK[$desired->type]);
+        if (\in_array('length', $facets, true) || (\in_array('type', $facets, true) && !$bothIntegers)) {
+            $unsettled[] = SchemaState::usableType($table, $column);
+        }
+
+        if (\in_array('generated', $facets, true)) {
+            $unsettled[] = SchemaState::expression($table, $column);
+        }
+
+        return $unsettled;
+    }
+
+    /** @param list<string> $unsettled */
+    private function manual(string $table, string $subject, string $reason, array $unsettled = []): PlannedChange
+    {
+        return new PlannedChange($table, 'manual', $subject, ChangeClass::Manual, [], $reason, unsettled: $unsettled);
     }
 }

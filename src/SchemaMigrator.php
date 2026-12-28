@@ -13,6 +13,7 @@ use Nandan108\AttrecordMigrations\Ledger\SchemaRunRecord;
 use Nandan108\AttrecordMigrations\Ledger\SchemaStepRecord;
 use Nandan108\AttrecordMigrations\Plan\ChangeClass;
 use Nandan108\AttrecordMigrations\Plan\DependencyOrder;
+use Nandan108\AttrecordMigrations\Plan\HeldChange;
 use Nandan108\AttrecordMigrations\Plan\Plan;
 use Nandan108\AttrecordMigrations\Plan\PlannedChange;
 use Nandan108\AttrecordMigrations\Plan\PlanStep;
@@ -84,14 +85,39 @@ final class SchemaMigrator
         // one constraint per loop is deferred out of its CREATE and added at the end.
         $resolution = DependencyOrder::resolve($schemas);
 
+        $changesByTable = [];
+        $omitByTable = [];
+        $missing = [];
+        foreach ($resolution->schemas as $schema) {
+            $table = $schema->tableName;
+            $omitByTable[$table] = $resolution->deferredFor($table);
+            $live = $this->support->introspector->introspectTable($this->connection->session, $table);
+            $class = $classByTable[$table] ?? null;
+            $partial = null !== $class && is_a($class, PartiallyDeclared::class, true);
+            $changesByTable[$table] = $this->differ->diffTable($schema, $live, $omitByTable[$table], $partial);
+            if (null === $live) {
+                $missing[] = $schema;
+            }
+        }
+
+        // A new table may reference a column whose own conversion waits for opt-in. Left inside the
+        // CREATE, that one constraint would hold the whole table back; as a change of its own, only
+        // the constraint waits.
+        $unsettled = (new Plan(array_merge(...array_values($changesByTable))))->unsettledUnder(ChangeClass::Safe);
+        foreach ($missing as $schema) {
+            $table = $schema->tableName;
+            $defer = $this->differ->foreignKeysWaitingOn($schema, $unsettled);
+            if ([] !== $defer) {
+                $omitByTable[$table] = array_values(array_unique([...$omitByTable[$table], ...$defer]));
+                $changesByTable[$table] = $this->differ->diffTable($schema, null, $omitByTable[$table]);
+            }
+        }
+
         $changes = [];
         $deferredChanges = [];
-        foreach ($resolution->schemas as $schema) {
-            $omit = $resolution->deferredFor($schema->tableName);
-            $live = $this->support->introspector->introspectTable($this->connection->session, $schema->tableName);
-            $class = $classByTable[$schema->tableName] ?? null;
-            $partial = null !== $class && is_a($class, PartiallyDeclared::class, true);
-            foreach ($this->differ->diffTable($schema, $live, $omit, $partial) as $change) {
+        foreach ($changesByTable as $table => $tableChanges) {
+            $omit = $omitByTable[$table];
+            foreach ($tableChanges as $change) {
                 // A deferred constraint's target may be created later in this same plan, so its
                 // ADD has to trail every create rather than sit beside its own table's.
                 if (\in_array($change->subject, $omit, true) && \in_array($change->kind, ['add_foreign_key', 'manual'], true)) {
@@ -109,7 +135,8 @@ final class SchemaMigrator
      * Execute the plan's changes **within the ceiling** (`Safe` by default; pass
      * `ChangeClass::Destructive` to also run destructive changes; Manual never runs). Changes
      * beyond the ceiling are skipped, not errors — they stay visible in the plan for the consumer
-     * to surface. Runs under an advisory lock; each statement executes individually (MySQL has no
+     * to surface. A change that relies on a skipped one is **held back** with it and recorded as
+     * such in the ledger; everything else still runs (see {@see Plan::heldBack()}). Runs under an advisory lock; each statement executes individually (MySQL has no
      * transactional DDL — recovery from a mid-plan failure is re-plan, §5.2); the run is recorded
      * in the schema-runs ledger either way.
      *
@@ -132,8 +159,10 @@ final class SchemaMigrator
 
                 $outcomes = [];
                 $failure = null;
+                $held = $plan->heldBack($allow);
+                $heldChanges = array_map(static fn (HeldChange $h): PlannedChange => $h->change, $held);
                 foreach ($plan->changes as $change) {
-                    if (!$change->class->withinCeiling($allow)) {
+                    if (!$change->class->withinCeiling($allow) || \in_array($change, $heldChanges, true)) {
                         continue;
                     }
 
@@ -165,6 +194,13 @@ final class SchemaMigrator
                     if (null !== $failure) {
                         break;
                     }
+                }
+
+                foreach ($held as $h) {
+                    $outcomes[] = [
+                        ...self::outcome($h->change, '(held back)', true),
+                        'waits_for' => PlanStep::selectorFor($h->waitsFor),
+                    ];
                 }
 
                 // A step whose change is not in this plan did not run. That is the normal state on a
